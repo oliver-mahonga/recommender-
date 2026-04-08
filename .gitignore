@@ -1,0 +1,15 @@
+# Python virtual environment
+backend/venv/
+venv/
+ENV/
+
+# Node modules
+frontend/node_modules/
+node_modules/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Next.js build
+.next/
