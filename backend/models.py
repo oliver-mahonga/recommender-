@@ -5,6 +5,14 @@ from sklearn.metrics.pairwise import cosine_similarity
 class CollaborativeFilteringEngine:
     def __init__(self, df: pd.DataFrame):
         self.df = df.copy()
+        
+        # Create ID mapping (original -> sequential starting from 1)
+        unique_users = sorted(self.df['UserId'].unique())
+        self.user_id_map = {old_id: new_id for new_id, old_id in enumerate(unique_users, start=1)}
+        self.reverse_user_id_map = {new_id: old_id for old_id, new_id in self.user_id_map.items()}
+        
+        # Remap user IDs in dataframe
+        self.df['UserId'] = self.df['UserId'].map(self.user_id_map)
 
         # User-Item Matrix
         self.matrix = self.df.pivot_table(
@@ -29,6 +37,9 @@ class CollaborativeFilteringEngine:
         )
 
         self.course_meta = self._build_course_meta()
+        
+        # Calculate popular courses for new users
+        self.popular_courses = self._get_popular_courses()
 
     def _build_course_meta(self):
         job_map = {
@@ -100,9 +111,23 @@ class CollaborativeFilteringEngine:
                 "category": category
             }
         return meta
+    
+    def _get_popular_courses(self, n: int = 20):
+        """Get most popular courses based on average rating and number of ratings"""
+        course_stats = self.df.groupby('CourseId').agg({
+            'Label': ['mean', 'count']
+        }).reset_index()
+        course_stats.columns = ['CourseId', 'avg_rating', 'num_ratings']
+        
+        # Weight by both rating and popularity
+        course_stats['score'] = course_stats['avg_rating'] * np.log1p(course_stats['num_ratings'])
+        popular = course_stats.nlargest(n, 'score')
+        
+        return popular['CourseId'].tolist()
 
     def get_all_users(self):
-        return self.filled_matrix.index.tolist()
+        """Return all user IDs (sequential from 1)"""
+        return sorted(self.filled_matrix.index.tolist())
 
     def get_overview_stats(self):
         num_users = self.filled_matrix.shape[0]
@@ -121,6 +146,17 @@ class CollaborativeFilteringEngine:
         }
 
     def get_user_stats(self, user_id: int):
+        """Get stats for existing or new user"""
+        # Handle new user (user_id = 0)
+        if user_id == 0:
+            return {
+                "avg_rating": 0,
+                "courses_completed": 0,
+                "top_category": "None",
+                "peer_match": "0%",
+                "is_new": True
+            }
+        
         if user_id not in self.filled_matrix.index:
             return None
 
@@ -132,7 +168,8 @@ class CollaborativeFilteringEngine:
                 "avg_rating": 0,
                 "courses_completed": 0,
                 "top_category": "None",
-                "peer_match": "0%"
+                "peer_match": "0%",
+                "is_new": False
             }
 
         avg_rating = round(rated.mean(), 2)
@@ -152,7 +189,8 @@ class CollaborativeFilteringEngine:
             "avg_rating": avg_rating,
             "courses_completed": courses_completed,
             "top_category": top_category,
-            "peer_match": peer_match
+            "peer_match": peer_match,
+            "is_new": False
         }
 
     def _normalize_to_5(self, series: pd.Series):
@@ -181,7 +219,35 @@ class CollaborativeFilteringEngine:
         confidence = 40 + 60 * ((scores - min_val) / (max_val - min_val))
         return confidence.clip(40, 99)
 
+    def get_new_user_recommendations(self, n: int = 6):
+        """Recommend popular courses for new users (cold start)"""
+        results = []
+        
+        for course in self.popular_courses[:n]:
+            # Calculate average rating for this course
+            course_ratings = self.df[self.df['CourseId'] == course]['Label']
+            avg_rating = round(course_ratings.mean(), 2)
+            num_ratings = len(course_ratings)
+            
+            # Higher confidence for courses with more ratings
+            confidence = min(50 + (num_ratings / 10), 85)
+            
+            results.append({
+                "course": course,
+                "predicted_rating": avg_rating,
+                "confidence": round(confidence, 1),
+                "job_role": self.course_meta.get(course, {}).get("job_role", "Tech Professional"),
+                "category": self.course_meta.get(course, {}).get("category", "Professional Skills"),
+                "model": "Popular (New User)"
+            })
+        
+        return results
+
     def get_user_based_recommendations(self, user_id: int, n: int = 6):
+        # Handle new user
+        if user_id == 0:
+            return self.get_new_user_recommendations(n)
+            
         if user_id not in self.filled_matrix.index:
             return []
 
@@ -219,6 +285,10 @@ class CollaborativeFilteringEngine:
         return results
 
     def get_item_based_recommendations(self, user_id: int, n: int = 6):
+        # Handle new user
+        if user_id == 0:
+            return self.get_new_user_recommendations(n)
+            
         if user_id not in self.filled_matrix.index:
             return []
 
@@ -260,6 +330,10 @@ class CollaborativeFilteringEngine:
         return results
 
     def get_combined_recommendations(self, user_id: int, n: int = 6):
+        # Handle new user
+        if user_id == 0:
+            return self.get_new_user_recommendations(n)
+            
         user_recs = self.get_user_based_recommendations(user_id, n=20)
         item_recs = self.get_item_based_recommendations(user_id, n=20)
 
