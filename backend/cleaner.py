@@ -35,7 +35,7 @@ class DataEngine:
         # Remove duplicate ratings per user-course pair
         df = df.drop_duplicates(subset=['UserId', 'CourseId'], keep='last')
 
-        # Keep only students with at least 3 ratings
+        # Keep only students with at least 3 ratings3
         user_counts = df['UserId'].value_counts()
         valid_users = user_counts[user_counts >= 3].index
         df = df[df['UserId'].isin(valid_users)].copy()
